@@ -223,6 +223,17 @@
         tick();
       }
       cur.ph = null;
+      const goOff = await L.stagePrompt("Look away.", "Look at the keyboard, then the desk, then back at the light.", [["start", "Continue"], ["skip", "Skip"], ["cancel", "Stop"]]);
+      if (goOff === "cancel") throw new L.Cancelled();
+      if (goOff === "start") {
+        cur.ph = "offscreen";
+        cur.tg = null;
+        cur.st = 1;
+        await sleep(8000);
+        cur.st = 0;
+        cur.ph = null;
+        check();
+      }
 
       // One page of reading.
       const go3 = await L.stagePrompt("Last: read one page.", "Read normally. Press → when you reach the end.", [["start", "Start"], ["skip", "Skip"], ["cancel", "Stop"]]);

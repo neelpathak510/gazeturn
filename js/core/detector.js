@@ -295,7 +295,10 @@
         const readIn = minX <= z.wordX0 - p.approachMin || this.enterT - this.lineDet.lastReturnT <= p.approachWindow;
         if (!readIn) reasons.push("approach");
         if (t - this.pageStartT < p.minPageTime || t - this.lastTurnT < p.cooldown) reasons.push("time");
-        if (p.lineGate && this.lineDet.totalLines && this.lineDet.lines < this.lineDet.linesNeeded()) reasons.push("lines");
+        const counted = !this.lineDet.totalLines || this.lineDet.lines >= this.lineDet.linesNeeded();
+        const hmmLast = s.lastLine === true && Number.isFinite(s.lineConf) && s.lineConf >= 0.45;
+        if (p.lineGate && !counted && !hmmLast) reasons.push("lines");
+        if (p.lineGate && s.lastLine === false && Number.isFinite(s.lineConf) && s.lineConf >= 0.55) reasons.push("lines");
         const info = { t, lines: this.lineDet.lines, need: this.lineDet.linesNeeded(), dwell: round(this.acc) };
         if (!reasons.length) {
           this.stats.accepted++;

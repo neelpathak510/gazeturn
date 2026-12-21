@@ -72,7 +72,20 @@ It saves one `.zip` to Downloads. The file holds your face-landmark points, head
 ```
 cd tools && npm install && cd ..
 node tools/bench.js ~/Downloads/gazeturn-capture-….zip
+node tools/bench.js day1.zip --session2 day2.zip --no-neural
 ```
+
+The bench reports every Section 6 metric: degrees of visual angle, same-sitting held-out spots, second-grid new posture, cross-session new day, median per frame and per spot, 90th percentile, top/middle/bottom thirds, left–right and up–down bias, fps, off-screen TPR and FPR, and shadow page-turn turns caught / false turns per hour / median timing.
+
+Offline simulation and optimisation (no camera needed):
+
+```
+node tools/run-all.js
+node tools/montecarlo.js --sessions 5000 --seed 1
+node tools/fit-simulator.js capture1.zip capture2.zip
+```
+
+Simulation numbers are labelled simulated. Real-eye metrics stay "not measured yet" until three recordings exist.
 
 It prints a leaderboard in degrees for two tests: the same sitting (train on half the first 25 spots, test on the other half) and a new posture (test on the second 25 spots). For each tracker it shows the error per frame and per spot, the error at the top, middle and bottom of the screen, and the left–right and up–down bias. Because one recording can be replayed any number of times, every idea for improving accuracy is measured on the same data.
 
@@ -123,7 +136,8 @@ Run the tests with `node tests/run-tests.js`. The simulation reads 10 pages at i
 - It only turns pages inside its own reader. Controlling Kindle or a PDF app (by sending a keypress) is the next step, once these tests show the detector is worth it.
 - Calibration is tied to the window size and your seating position. The reader warns you if the window size differs from calibration.
 - Glasses glare, low light, and heavy head movement all hurt webcam tracking.
-- Pausing to think at the end of a line near the bottom for more than about 0.65 s can turn the page early in Last word mode. Raise *Rest on the last word for* in Tuning if that happens.
+- Pausing to think at the end of a line near the bottom can still confuse Last word mode. The shipped dwell is 1.05 s; raise *Rest on the last word for* in Tuning if needed.
+- Real-eye accuracy has not been measured yet. Simulation numbers in `RESULTS.md` are labelled simulated.
 - The distance estimate from the camera is rough (±20%). It only affects how errors are converted to degrees, not the page turning.
 
 ## Licence

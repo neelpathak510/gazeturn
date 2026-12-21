@@ -9,6 +9,10 @@ core("ridge.js");
 core("features.js");
 core("detector.js");
 core("blazeprep.js");
+core("metrics.js");
+core("hmm.js");
+core("pipeline.js");
+core("config.js");
 const GT = globalThis.GT;
 const { simulate, zoneFor, rng, gauss } = require("./simulate.js");
 
@@ -293,6 +297,129 @@ function simTable(title, method, simExtra) {
       rep.evalResult.falseTurns.length === live.falseTurns.length,
     `${live.hits.length}/${live.misses.length}/${live.falseTurns.length}`
   );
+})();
+
+// ---------- metrics ----------
+(function testMetrics() {
+  console.log("Section 6 metrics");
+  const screen = { w: 1000, h: 700, cmPerPx: 0.03, distanceCm: 50 };
+  const samples = [];
+  for (let i = 0; i < 20; i++) samples.push({ p: [0.5, 0.5], t: [0.5, 0.5] });
+  samples.push({ p: [0.52, 0.5], t: [0.5, 0.5] });
+  const g = GT.metrics.scoreGaze(samples, screen);
+  check("perfect gaze has ~0° median", g.medianFrame < 0.05, g.medianFrame.toFixed(3));
+  check("p90 is reported", Number.isFinite(g.p90Frame));
+  const off = GT.metrics.scoreOffscreen([
+    { off: true, flagged: true },
+    { off: true, flagged: true },
+    { off: false, flagged: false },
+    { off: false, flagged: true },
+  ]);
+  check("off-screen TPR", off.tpr === 1);
+  check("off-screen FPR", Math.abs(off.fpr - 0.5) < 1e-9);
+  const turns = GT.metrics.scoreTurns({ hits: [{ offset: 0.4, predT: 10, manualT: 9.6 }], misses: [], falseTurns: [1] }, 3600);
+  check("false turns per hour", Math.abs(turns.falsePerHour - 1) < 1e-9);
+  const d = GT.metrics.distSummary([1, 2, 3, 4, 100], "high");
+  check("worst 5% is the high tail", d.worst5 > d.median);
+})();
+
+// ---------- HMM line decoder ----------
+(function testHMM() {
+  console.log("Reading-aware line decoder");
+  const lines = [];
+  for (let i = 0; i < 8; i++) lines.push({ y: 0.08 + i * 0.11, x0: 0.05, x1: 0.92 });
+  const h = new GT.LineHMM({ sigmaY: 0.04 });
+  h.reset(lines);
+  let last = null;
+  let t = 0;
+  for (let i = 0; i < 8; i++) {
+    for (let k = 0; k < 8; k++) {
+      last = h.update({ x: 0.1 + k * 0.1, y: lines[i].y + 0.01, valid: true });
+      t += 0.03;
+    }
+    last = h.update({ x: 0.08, y: lines[Math.min(7, i + 1)].y, valid: true });
+  }
+  check("ends on the last line", last && last.line === 7, last && String(last.line));
+  check("confidence is usable", last && last.conf > 0.3, last && last.conf.toFixed(2));
+})();
+
+// ---------- pipeline ----------
+(function testPipeline() {
+  console.log("Gaze pipeline");
+  const p = new GT.GazePipeline({ adaptiveSmooth: true, outlierReject: true, hmmDecode: false, lineDrift: false });
+  let out = null;
+  for (let i = 0; i < 20; i++) out = p.step({ t: i / 30, raw: [0.5, 0.5], valid: true, blink: false });
+  check("still gaze stays valid", out.valid && Math.abs(out.x - 0.5) < 0.02);
+  const spike = p.step({ t: 21 / 30, raw: [0.95, 0.1], valid: true, blink: false });
+  check("isolated spike is rejected", Math.abs(spike.rx - 0.5) < 0.2, spike.rx.toFixed(2));
+  const off = p.step({ t: 22 / 30, raw: [0.5, 1.3], valid: true, blink: false });
+  const off2 = p.step({ t: 23 / 30, raw: [0.5, 1.3], valid: true, blink: false });
+  check("looking below the screen is flagged", off2.off);
+  const eng = GT.pickEngine({ classic: [2, 2, 2, 2, 2, 2, 2, 2, 3], fusion: [1, 1, 1, 1, 1, 1, 1, 1, 1] }, 0.5, 0.5, "classic");
+  check("per-region fusion picks the better engine", eng === "fusion");
+})();
+
+// ---------- adaptive filter ----------
+(function testAdaptive() {
+  console.log("Adaptive smoothing");
+  const f = new GT.AdaptiveOneEuro({ saccadeSpeed: 1.5 });
+  let y = 0;
+  for (let i = 0; i < 15; i++) y = f.filter(0.5, i / 30);
+  check("fixation is detected while still", f.fixating);
+  y = f.filter(0.1, 16 / 30);
+  check("saccade is detected on a jump", !f.fixating);
+})();
+
+// ---------- Monte Carlo helpers ----------
+(function testMonteCarlo() {
+  console.log("Monte Carlo helpers");
+  const { drawScenario } = require("../tools/lib/scenario");
+  const { rng } = require("../tools/lib/rng");
+  const { evalSession } = require("../tools/lib/session");
+  const { shippedCfg } = require("../tools/montecarlo");
+  const sc = drawScenario(rng(4), 7);
+  check("scenario varies jitter in range", sc.sigmaDeg >= 0.5 && sc.sigmaDeg <= 4.6, sc.sigmaDeg.toFixed(2));
+  check("vertical noise multiplier is larger than 1", sc.yNoiseMult > 1);
+  const row = evalSession(sc, shippedCfg());
+  check("session reports recall", Number.isFinite(row.recall));
+  check("session reports false turns per hour", Number.isFinite(row.falsePerHour));
+  check("session reports gaze error", Number.isFinite(row.medianGaze));
+})();
+
+// ---------- bench metrics on a synthetic recording ----------
+(function testBenchSynthetic() {
+  console.log("Bench on a synthetic recording");
+  const { evaluate, makeUnits } = require("../tools/bench.js");
+  const frames = [];
+  let t = 0;
+  const add = (ph, x, y) => {
+    for (let k = 0; k < 8; k++) {
+      frames.push({
+        t: (t += 0.033),
+        ph,
+        tg: [x, y],
+        st: 1,
+        ok: 1,
+        blink: false,
+        vec: [0.35 + 0.3 * x, 0.35 + 0.3 * x, -0.04 + 0.12 * y, -0.04 + 0.12 * y, 0.5, 0.25, 0, 0, 0, 0, 0, 0, 0, 0.5, 0.5, 0.2, 0, 0, 0, 0, 0, 0.06, 0.25, 0, 0],
+        fr: { ok: true, open: 0.25, blink: 0.05, bs: {}, eyes: { right: {}, left: {} } },
+      });
+    }
+  };
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) add("grid1", 0.08 + c * 0.21, 0.08 + r * 0.21);
+  for (let k = 0; k < 20; k++) add("pursuit", 0.1 + k * 0.04, 0.5);
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) add("grid2", 0.08 + c * 0.21, 0.08 + r * 0.21);
+  const cap = {
+    meta: { cmPerPx: 0.02, viewport: { w: 1400, h: 900 }, distanceCm: 50, camera: { w: 1280, h: 720 }, at: "synthetic" },
+    frames,
+  };
+  const ev = evaluate(cap, { neural: false });
+  const s = ev.results[0]["same sitting"];
+  check("bench reports same-sitting median", s && s.measured && Number.isFinite(s.frame), s && String(s.frame));
+  check("bench reports 90th percentile", s && Number.isFinite(s.p90));
+  check("bench reports thirds", s && Number.isFinite(s.top) && Number.isFinite(s.bottom));
+  check("fps is computed", Number.isFinite(ev.fps) && ev.fps > 20, ev.fps && ev.fps.toFixed(1));
+  void makeUnits;
 })();
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

@@ -125,30 +125,37 @@
     shadowFlash: true,
     paperLight: false,
     look: "keynote",
-    method: "hybrid", // hybrid = last word or look up; endzone = last word; lookup = look up
+    method: (GT.SHIPPED && GT.SHIPPED.method) || "hybrid",
     engine: "auto", // auto = whichever tracker scored best at calibration; classic | neural | fusion
     autoRecenter: true,
-    driftGain: 0.5,
+    driftGain: (GT.SHIPPED && GT.SHIPPED.driftGain) || 0.5,
     book: "sample",
     gestureNext: "brow",
-    gestureBack: "none",
+    gestureBack: "blink",
     thresholds: { brow: 0.45, jaw: 0.35, blink: 0.6, smile: 0.5 },
     gestureHold: 0.3,
     dwellTime: 0.9,
     blinkThreshold: 0.6,
-    detector: Object.assign({}, GT.DETECTOR_DEFAULTS),
-    endzone: Object.assign({ zoneScale: 1 }, GT.ENDZONE_DEFAULTS),
-    filter: { minCutoff: 1.0, beta: 2.5 },
-    settingsVersion: 3,
+    detector: Object.assign({}, GT.DETECTOR_DEFAULTS, GT.SHIPPED && GT.SHIPPED.detector),
+    endzone: Object.assign({ zoneScale: 1 }, GT.ENDZONE_DEFAULTS, GT.SHIPPED && GT.SHIPPED.endzone),
+    filter: Object.assign({ minCutoff: 1.0, beta: 2.5 }, GT.SHIPPED && GT.SHIPPED.filter),
+    pipeline: Object.assign({}, GT.PIPELINE_DEFAULTS, GT.SHIPPED && GT.SHIPPED.pipeline),
+    settingsVersion: 4,
   };
 
   function loadSettings() {
     const saved = store.get("settings", null);
     const s = deepMerge(DEFAULTS, saved);
     if (!saved || saved.settingsVersion !== DEFAULTS.settingsVersion) {
-      // New defaults from this version: faint gaze light on, last-word turning.
+      // New defaults from this version: faint gaze light on, last-word turning, shipped pipeline.
       s.showGaze = true;
-      s.method = "hybrid";
+      s.method = DEFAULTS.method;
+      s.detector = Object.assign({}, DEFAULTS.detector);
+      s.endzone = Object.assign({}, DEFAULTS.endzone);
+      s.filter = Object.assign({}, DEFAULTS.filter);
+      s.pipeline = Object.assign({}, DEFAULTS.pipeline);
+      s.driftGain = DEFAULTS.driftGain;
+      s.gestureBack = DEFAULTS.gestureBack;
       s.settingsVersion = DEFAULTS.settingsVersion;
     }
     return s;
@@ -556,6 +563,7 @@
   // ---------------------------------------------------------------- gaze
   function resetFilters() {
     S.filt = { x: new GT.OneEuroFilter(S.settings.filter), y: new GT.OneEuroFilter(S.settings.filter) };
+    S.pipe = new GT.GazePipeline(Object.assign({}, S.settings.filter, S.settings.pipeline, { hmm: GT.SHIPPED && GT.SHIPPED.hmm }));
   }
   function isBlink(fr) {
     if (!fr.ok) return true;
@@ -579,14 +587,38 @@
       model = engineModel("classic");
       g.fallback = true;
     }
-    const q = applyCorrection(GT.predict(model, vec));
-    g.rx = q[0];
-    g.ry = q[1];
-    // Off the screen (keyboard, desk, window): the eyes look unlike anything seen while calibrating,
-    // or the estimate lands outside the screen. Don't pretend it's on the page.
-    const oor = S.calib.ranges ? GT.outOfRange(cvec, S.calib.ranges) : 0;
-    g.off = oor > 0.35 || g.rx < -0.08 || g.rx > 1.08 || g.ry < -0.08 || g.ry > 1.08;
-    if (isBlink(fr) || g.off) {
+    let raw = GT.predict(model, vec);
+    // Per-region fusion: if calibration scored engines by screen region, switch to the
+    // winner for this part of the screen when that engine can serve this frame.
+    if (S.settings.pipeline && S.settings.pipeline.fusionPerRegion && S.calib.regionErr) {
+      const guess = applyCorrection(raw);
+      const eng2 = GT.pickEngine(S.calib.regionErr, guess[0], guess[1], eng);
+      if (eng2 !== eng) {
+        const v2 = eng2 === "classic" ? cvec : GT.engineVector(eng2, fr);
+        const m2 = engineModel(eng2);
+        if (v2 && m2) raw = GT.predict(m2, v2);
+      }
+    }
+    if (!S.pipe) resetFilters();
+    S.pipe.offset = S.offset;
+    S.pipe.scale = S.scale;
+    const step = S.pipe.step({
+      t,
+      raw,
+      valid: true,
+      blink: isBlink(fr),
+      fr,
+      ranges: S.calib.ranges,
+    });
+    S.offset = S.pipe.offset;
+    S.scale = S.pipe.scale;
+    g.rx = step.rx;
+    g.ry = step.ry;
+    g.off = step.off;
+    g.line = step.line;
+    g.conf = step.conf;
+    g.lastLine = step.lastLine;
+    if (!step.valid) {
       const last = S.gaze;
       if (last) {
         g.x = last.x;
@@ -594,9 +626,8 @@
       }
       return g;
     }
-    if (!S.filt) resetFilters();
-    g.x = S.filt.x.filter(g.rx, t);
-    g.y = S.filt.y.filter(g.ry, t);
+    g.x = step.x;
+    g.y = step.y;
     g.valid = true;
     return g;
   }
@@ -858,7 +889,7 @@
     return new Promise((resolve) => {
       const row = el("div", { class: "actions" });
       const card = el("div", { class: "stage-card" }, el("h2", { text: title }), el("p", { text }), row);
-      buttons.forEach(([val, label], i) => row.append(el("button", { class: "btn" + (i ? " ghost" : ""), text: label, onclick: () => done(val) })));
+      buttons.forEach(([val, label], i) => row.append(el("button", { class: "btn" + (i ? " ghost" : ""), text: label, "data-dwell": "stage-" + val, onclick: () => done(val) })));
       $("#stage").append(card);
       const key = (e) => {
         if (e.key === "Enter") {
@@ -942,12 +973,13 @@
   }
 
   // ---------------------------------------------------------------- calibration
-  const PURSUIT_ROWS = [0.2, 0.45, 0.7, 0.9];
+  const PURSUIT_ROWS = [0.22, 0.5, 0.78, 0.92];
   const CAL_POINTS = [
     [0.5, 0.5], [0.06, 0.06], [0.5, 0.06], [0.94, 0.06], [0.72, 0.28], [0.28, 0.28], [0.06, 0.5],
     [0.94, 0.5], [0.72, 0.72], [0.28, 0.72], [0.06, 0.94], [0.5, 0.94], [0.94, 0.94],
+    [0.18, 0.94], [0.82, 0.94], [0.06, 0.8], [0.94, 0.8],
   ];
-  const VAL_POINTS = [[0.5, 0.15], [0.15, 0.5], [0.85, 0.5], [0.5, 0.85], [0.62, 0.4]];
+  const VAL_POINTS = [[0.5, 0.15], [0.15, 0.5], [0.85, 0.5], [0.5, 0.9], [0.62, 0.4]];
 
   function accuracyFrom(val, vw, vh) {
     const c = cmPerPx();
@@ -1007,6 +1039,24 @@
     return { model: fit.model, lambda: fit.lambda, cvDeg: cmToDeg(fit.cvError), stretch: fit.stretch, n: rows.length };
   }
 
+  /** Per-engine error in each of 9 screen regions, from the check dots. */
+  function regionErrors(models, valSamples) {
+    const out = {};
+    for (const eng of Object.keys(models)) {
+      const bins = Array.from({ length: 9 }, () => []);
+      for (const v of valSamples) {
+        const preds = v.got.filter((smp) => sampleVec(eng, smp)).map((smp) => GT.predict(models[eng].model, sampleVec(eng, smp)));
+        if (preds.length < 3) continue;
+        const mx = median(preds.map((p) => p[0]));
+        const my = median(preds.map((p) => p[1]));
+        const e = Math.hypot(mx - v.target[0], my - v.target[1]);
+        bins[GT.regionIndex(v.target[0], v.target[1])].push(e);
+      }
+      out[eng] = bins.map((b) => (b.length ? median(b) : NaN));
+    }
+    return out;
+  }
+
   function chooseEngine(C, want) {
     const ok = (e) => C.models[e] && C.accs[e] && C.accs[e].n >= 4;
     if (want && want !== "auto" && ok(want)) return want;
@@ -1050,9 +1100,9 @@
       const dotSamples = {};
       for (let k = 0; k < CAL_POINTS.length; k++) {
         const [x, y] = CAL_POINTS[k];
-        let got = await collectAt(x, y);
+        let got = await collectAt(x, y, { dur: 1.15, skip: 0.42 });
         checkCancel();
-        if (got.length < 8) got = got.concat(await collectAt(x, y));
+        if (got.length < 8) got = got.concat(await collectAt(x, y, { dur: 1.15, skip: 0.42 }));
         checkCancel();
         dotSamples[k] = got;
       }
@@ -1071,7 +1121,7 @@
       const redo = Object.entries(errs).filter(([, e]) => e > limit).sort((a, b) => b[1] - a[1]).slice(0, 3);
       for (const [k] of redo) {
         const [x, y] = CAL_POINTS[k];
-        const got = await collectAt(x, y);
+        const got = await collectAt(x, y, { dur: 1.15, skip: 0.42 });
         checkCancel();
         if (got.length >= 8) dotSamples[k] = got;
       }
@@ -1079,7 +1129,7 @@
 
       // 3) Reading rows: the light glides across like lines of text.
       for (let r = 0; r < PURSUIT_ROWS.length; r++) {
-        const got = await collectPursuit(PURSUIT_ROWS[r]);
+        const got = await collectPursuit(PURSUIT_ROWS[r], { hold: 0.45, dur: 2.2 });
         checkCancel();
         for (const smp of got) cal.push({ s: smp, target: [smp.x, smp.y], group: 100 + r * 3 + smp.seg });
       }
@@ -1093,7 +1143,7 @@
       if (!models.classic) throw new Error("Not enough data. Try again with more light on your face.");
       const valSamples = [];
       for (const [x, y] of VAL_POINTS) {
-        const got = await collectAt(x, y);
+        const got = await collectAt(x, y, { dur: 1.15, skip: 0.42 });
         checkCancel();
         valSamples.push({ target: [x, y], got });
       }
@@ -1129,6 +1179,7 @@
         samples: cal.length,
         redone: redo.length,
         ranges: GT.featureRanges(cal.map((q) => q.s.vec)),
+        regionErr: regionErrors(models, valSamples),
         neural: GT.neural ? GT.neural.state : "none",
         featVersion: GT.FEATURE_VERSION,
       };
@@ -2175,6 +2226,7 @@
     placeEndmark();
     if (R.mode === "shadow") R.runner.setPage(tot, R.zoneN);
     else R.detector.setPage(tot, R.zoneN);
+    if (S.pipe && R.lines[i]) S.pipe.setLines(GT.linesFromBoxes(R.lines[i], R.pw, R.ph));
   }
   function openPageRecord(t, enter) {
     R.pages.push({ i: R.pageIndex, total: curTotal(), t0: t, t1: null, enter, exit: null, zone: R.zoneN });
@@ -2245,7 +2297,7 @@
       correctDrift(ps.from, ps.at, ps.target, 0.15, "start");
     }
 
-    const s = { t, x: px, y: py, valid };
+    const s = { t, x: px, y: py, valid, lastLine: g.lastLine, lineConf: g.conf };
     if (R.mode === "shadow") {
       for (const e of R.runner.sample(s)) handleDetEvent(e, t);
     } else {
@@ -2267,6 +2319,11 @@
       if (R.armedUntil > 0 && t > R.armedUntil) {
         logEvent({ t, type: "armedExpired" });
         disarm();
+      }
+      if (R.undoUntil && t > R.undoUntil) {
+        R.undoUntil = 0;
+        const undo = $("#r-undo");
+        if (undo) undo.hidden = true;
       }
     }
     const pr = det().progress;
@@ -2362,6 +2419,11 @@
     R.live.systemTurn(t, source);
     R.lastSystemTurnT = t;
     changePage(+1, t, source);
+    const undo = $("#r-undo");
+    if (undo) {
+      undo.hidden = false;
+      R.undoUntil = t + 4;
+    }
     logEvent({ t, type: "turn", source, total: curTotal() });
   }
   function backAction(t, source) {
@@ -2997,6 +3059,69 @@
     requestAnimationFrame(tick);
   }
 
+  function clickDwell(id) {
+    const n = document.querySelector(`[data-dwell="${id}"]`);
+    if (n && !n.disabled) n.click();
+  }
+
+  function onHandsFree(id, via) {
+    if (id === "gesture-blink") {
+      if (R.active && R.mode === "live" && R.pageIndex > 0) {
+        backAction(rt(), "undo");
+        return;
+      }
+      if (R.active && !R.paused) pauseReading("Paused.");
+      return;
+    }
+    if (id === "gesture-jaw") {
+      if (R.active && !R.paused) pauseReading("Paused.");
+      else if (R.active && R.paused) resumeReading();
+      return;
+    }
+    if (id === "gesture-brow") {
+      const stageBtn = document.querySelector("#stage [data-dwell^='stage-']");
+      if (stageBtn) {
+        stageBtn.click();
+        return;
+      }
+      if (S.view === "intro") clickDwell("begin");
+      else if (S.view === "setup") clickDwell("continue");
+      else if (S.view === "calibrate" && $("#cal-result").hidden) clickDwell("calibrate");
+      else if (S.view === "calibrate") clickDwell("check");
+      else if (S.view === "check") showView("read");
+      else if (S.view === "read" && !R.active) clickDwell("read");
+      else if (R.active && R.paused) resumeReading();
+      else if (R.active && R.mode === "live") systemTurn(rt(), "gesture");
+      return;
+    }
+    if (id === "undo" && R.active && R.mode === "live") {
+      backAction(rt(), "undo");
+      return;
+    }
+    if (id === "back" && R.active) {
+      manualBack();
+      return;
+    }
+    if (id === "pause" && R.active) {
+      pauseReading("Paused.");
+      return;
+    }
+    if (id === "resume") {
+      resumeReading();
+      return;
+    }
+    if (id === "finish") {
+      endReading("ended");
+      return;
+    }
+    if (id === "recalibrate") {
+      if (R.active) endReading("recalibrate");
+      showView("calibrate");
+      return;
+    }
+    clickDwell(id);
+  }
+
   function bind() {
     for (const b of $$(".step, .wordmark")) b.addEventListener("click", () => showView(b.dataset.view));
     for (const b of $$("[data-go]")) b.addEventListener("click", () => showView(b.dataset.go));
@@ -3100,6 +3225,16 @@
     $("#r-end").addEventListener("click", () => pauseReading("End to see your scores."));
     $("#r-resume").addEventListener("click", resumeReading);
     $("#r-finish").addEventListener("click", () => endReading("ended"));
+    $("#r-undo").addEventListener("click", () => {
+      if (R.active && R.mode === "live") backAction(rt(), "undo");
+    });
+    $("#r-back").addEventListener("click", () => {
+      if (R.active) manualBack();
+    });
+    $("#r-recal-read").addEventListener("click", () => {
+      if (R.active) pauseReading("Recalibrate from the Calibrate step.");
+      showView("calibrate");
+    });
 
     $("#btn-import").addEventListener("click", () => $("#file-import").click());
     $("#file-import").addEventListener("change", (e) => {
@@ -3165,6 +3300,20 @@
     bind();
     introOrb();
     S.listeners.add(setupListener);
+    S.hands = new GT.HandsFree({
+      dwellTime: S.settings.dwellTime,
+      onAction: onHandsFree,
+    });
+    S.hands.setThresholds(S.settings);
+    S.listeners.add((fr, g) => {
+      if (!S.hands || S.calibrating) return;
+      if (R.active && R.paused) {
+        S.hands.update(fr.t, g, null, !!(S.calib && g));
+        return;
+      }
+      const scores = R.active ? null : fr && fr.ok ? GT.gestureScores(fr) : null;
+      S.hands.update(fr.t, g, scores, !!(S.calib && g));
+    });
     setTimeout(() => GT.neural && GT.neural.load(), 400);
     const h = (location.hash || "").slice(1);
     showView(VIEWS.includes(h) ? h : "intro");
