@@ -39,7 +39,7 @@
       <div class="orb-field" id="orb-field" aria-hidden="true"><div class="orb" id="intro-orb"></div></div>
       <h1 class="display">GazeTurn</h1>
       <p class="lede">Turn the page with a glance.</p>
-      <button class="btn big" id="btn-begin">Begin</button>
+      <button class="btn big" id="btn-begin" data-dwell="begin">Begin</button>
     </div>
   </section>
 
@@ -66,16 +66,16 @@
       <output class="hint mono" id="out-screen"></output>
     </div>
     <div class="actions">
-      <button class="btn big" id="btn-setup-next" disabled>Continue</button>
+      <button class="btn big" id="btn-setup-next" data-dwell="continue" disabled>Continue</button>
     </div>
   </section>
 
   <!-- CALIBRATE -->
   <section class="view" id="view-calibrate" hidden>
     <h1>Calibrate.</h1>
-    <p class="lede">Follow the light. Forty seconds.</p>
+    <p class="lede">Follow the light. Under a minute.</p>
     <div class="actions">
-      <button class="btn big" id="btn-calibrate">Start</button>
+      <button class="btn big" id="btn-calibrate" data-dwell="calibrate">Start</button>
     </div>
     <p class="hint" id="cal-need"></p>
     <div class="cal-result" id="cal-result" hidden>
@@ -88,8 +88,8 @@
       <canvas id="cal-plot" width="1200" height="760" aria-label="Check dots and where your gaze landed"></canvas>
       <p class="hint" id="cal-note"></p>
       <div class="actions">
-        <button class="btn" data-go="check">Continue</button>
-        <button class="btn ghost" id="btn-recal">Redo</button>
+        <button class="btn" data-go="check" data-dwell="check">Continue</button>
+        <button class="btn ghost" id="btn-recal" data-dwell="recal">Redo</button>
       </div>
     </div>
   </section>
@@ -177,7 +177,7 @@
       </div>
     </div>
     <div class="actions">
-      <button class="btn big" id="btn-read">Start reading</button>
+      <button class="btn big" id="btn-read" data-dwell="read">Start reading</button>
     </div>
     <p class="hint" id="read-need"></p>
     <p class="hint"><kbd>→</kbd> next &nbsp;·&nbsp; <kbd>←</kbd> back &nbsp;·&nbsp; <kbd>C</kbd> re-centre &nbsp;·&nbsp; <kbd>P</kbd> pause &nbsp;·&nbsp; <kbd>Esc</kbd> end</p>
@@ -270,7 +270,7 @@
     <span class="r-title" id="r-title"></span>
     <span class="r-mode" id="r-mode"></span>
     <span class="r-page" id="r-page"></span>
-    <button class="btn ghost small" id="r-end">End</button>
+    <button class="btn ghost small" id="r-end" data-dwell="pause">Pause</button>
   </div>
   <div class="r-body" id="r-body">
     <div class="r-zone" id="r-zone-back" hidden><span>‹</span><i></i></div>
@@ -287,12 +287,18 @@
       <h2>Paused.</h2>
       <p class="hint" id="r-pause-msg"></p>
       <div class="actions">
-        <button class="btn" id="r-resume">Resume</button>
-        <button class="btn ghost" id="r-finish">End and score</button>
+        <button class="btn" id="r-resume" data-dwell="resume">Resume</button>
+        <button class="btn ghost" id="r-finish" data-dwell="finish">End and score</button>
       </div>
     </div>
   </div>
+  <div class="r-hands" id="r-hands">
+    <button class="dwell-chip" id="r-undo" data-dwell="undo" hidden>Undo</button>
+    <button class="dwell-chip" id="r-back" data-dwell="back">Back</button>
+    <button class="dwell-chip" id="r-recal-read" data-dwell="recalibrate">Recalibrate</button>
+  </div>
 </div>
+<div id="dwell-ring" hidden aria-hidden="true"></div>
 
 <div id="toast" role="status" hidden></div>
 
@@ -302,10 +308,15 @@
 <script src="js/core/features.js"></script>
 <script src="js/core/detector.js"></script>
 <script src="js/core/blazeprep.js"></script>
+<script src="js/core/metrics.js"></script>
+<script src="js/core/hmm.js"></script>
+<script src="js/core/pipeline.js"></script>
+<script src="js/core/config.js"></script>
 <script src="js/neural.js"></script>
 <script src="js/zip.js"></script>
 <script src="js/capture.js"></script>
 <script src="js/sample-book.js"></script>
+<script src="js/handsfree.js"></script>
 <script src="js/app.js"></script>
 <script type="module">
   // MediaPipe Face Landmarker (Google, Apache-2.0), loaded from the jsDelivr CDN.
