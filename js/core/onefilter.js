@@ -53,6 +53,41 @@
     }
   }
 
+  /**
+   * Two-speed One Euro: heavy smoothing while the eyes are still (a fixation),
+   * light smoothing when they jump (a saccade). Speed is estimated from the raw signal.
+   */
+  class AdaptiveOneEuro {
+    constructor(opts = {}) {
+      this.fixCutoff = opts.fixCutoff ?? 0.7;
+      this.sacCutoff = opts.sacCutoff ?? 2.4;
+      this.fixBeta = opts.fixBeta ?? 1.2;
+      this.sacBeta = opts.sacBeta ?? 4.0;
+      this.saccadeSpeed = opts.saccadeSpeed ?? 1.8;
+      this.inner = new OneEuroFilter({ minCutoff: this.fixCutoff, beta: this.fixBeta, dCutoff: opts.dCutoff ?? 1 });
+      this.reset();
+    }
+    reset() {
+      this.inner.reset();
+      this.xPrev = null;
+      this.tPrev = null;
+      this.fixating = true;
+    }
+    filter(x, t) {
+      if (this.xPrev != null && this.tPrev != null) {
+        const dt = Math.max(1 / 120, t - this.tPrev);
+        const speed = Math.abs(x - this.xPrev) / dt;
+        this.fixating = speed < this.saccadeSpeed;
+        this.inner.minCutoff = this.fixating ? this.fixCutoff : this.sacCutoff;
+        this.inner.beta = this.fixating ? this.fixBeta : this.sacBeta;
+      }
+      this.xPrev = x;
+      this.tPrev = t;
+      return this.inner.filter(x, t);
+    }
+  }
+
   GT.OneEuroFilter = OneEuroFilter;
-  if (typeof module !== "undefined" && module.exports) module.exports = { OneEuroFilter };
+  GT.AdaptiveOneEuro = AdaptiveOneEuro;
+  if (typeof module !== "undefined" && module.exports) module.exports = { OneEuroFilter, AdaptiveOneEuro };
 })(typeof window !== "undefined" ? window : globalThis);
