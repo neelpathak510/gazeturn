@@ -4,3 +4,8 @@ node_modules/
 *.nn.json
 gazeturn-capture-*.zip
 gazeturn-*.json
+tools/out/
+tools/fitted-noise.json
+tools/winning-config.json
+tools/opt-history.json
+tools/ablation.json
